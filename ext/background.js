@@ -141,10 +141,18 @@ async function tell(s, item, out) {
     await chrome.alarms.create('quietEnd', { when: +end });
     return;
   }
-  item.toldAt = Date.now();
-  await show(note);
+  if (await show(note)) item.toldAt = Date.now();
 }
-const show = n => chrome.notifications.create('item:' + n.url, { type: 'basic', iconUrl: 'icons/icon128.png', title: n.title, message: n.message, priority: 1 });
+// Stays on screen until it's dismissed: people are often not looking when a price drops.
+// The old one is cleared first, because replacing it would update it silently without popping up.
+async function show(n) {
+  const id = n.url ? 'item:' + n.url : 'hello';
+  try {
+    await chrome.notifications.clear(id);
+    await chrome.notifications.create(id, { type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title: n.title, message: n.message, priority: 2, requireInteraction: !!n.url });
+    return true;
+  } catch (e) { console.error('Notification failed', e); return false; } // never lose the price because of a notification
+}
 const flushWaiting = () => change(async s => {
   for (const n of s.waiting || []) { await show(n); if (s.items[n.url]) s.items[n.url].toldAt = Date.now(); }
   s.waiting = [];
@@ -213,7 +221,7 @@ const HANDLERS = {
     return i;
   }),
   check: ({ url }) => checkOne(url),
-  settings: async ({ patch }) => { const r = await change(s => Object.assign(s.settings, patch)); await schedule(); return r; },
+  settings: async ({ patch }) => { const r = await change(s => Object.assign(s.settings, patch)); await schedule(); if (patch.notify === true) await show({ title: 'Notifications are on', message: 'This is how we’ll tell you when a price hits your alert.' }); return r; },
   emailStart: async ({ address, next }) => {
     const r = await api('start', { email: address });
     if (!r.error) await change(s => { s.pending = { address, at: Date.now(), next: next || null }; });

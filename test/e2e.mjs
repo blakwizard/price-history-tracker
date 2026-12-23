@@ -57,6 +57,7 @@ S.hp=199;await e.sw.evaluate(()=>{self.__n=[];const o=chrome.notifications.creat
 await e.sw.evaluate(()=>startRound());await wait(500);let n=await e.sw.evaluate(()=>self.__n);assert.equal(n.length,1);assert.equal(n[0].title,'Now $199.00, down from $249.00');console.log('      ',n[0].message);await e.sw.evaluate(()=>checkOne);
 await e.sw.evaluate(k=>checkOne(k),key);assert.equal((await e.sw.evaluate(()=>self.__n)).length,1);ok('scheduled round: one notification for one drop, none on the next check');
 p=await open('bestbuy.com');const t2=await p.innerText('main');assert.match(t2,/Lowest in \d+ days\. \$30 below its usual price, and \$10 less than on Black Friday/);const h4=await shot(p,'02-tracked');assert.ok(h4<=600);await p.close();
+{const all=()=>e.sw.evaluate(()=>chrome.notifications.getAll());assert.equal(Object.keys(await all()).length,1);await e.sw.evaluate(async()=>{await HANDLERS.settings({patch:{notify:true}})});assert.equal(Object.keys(await all()).length,2);await e.sw.evaluate(()=>{self.__n.pop()})}ok('notifications are really created, and the switch shows a sample');
 // restock at same price
 S.stock='OutOfStock';await e.sw.evaluate(k=>checkOne(k),key);S.stock='InStock';await e.sw.evaluate(k=>checkOne(k),key);n=await e.sw.evaluate(()=>self.__n);assert.match(n[1].title,/Back in stock/);ok('restock alert at the same price');
 // failure
