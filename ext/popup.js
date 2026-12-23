@@ -54,6 +54,11 @@
     if (m < 1) return 'just now'; if (m < 60) return `${m} min ago`; if (m < 1440) return `${Math.floor(m / 60)} h ago`;
     const d = Math.floor(m / 1440); return d === 1 ? 'yesterday' : d < 30 ? `${d} days ago` : day(t);
   }
+  // " · next in 53 min", so it's clear the checks carry on by themselves.
+  function soon() {
+    const m = S.next ? Math.ceil((S.next - Date.now()) / 6e4) : 0;
+    return m < 1 ? '' : m < 60 ? ` · next in ${m} min` : ` · next in ${Math.round(m / 60)} h`;
+  }
   const old = t => { const d = Math.max(1, Math.floor((Date.now() - t) / DAY)); return Date.now() - t < DAY ? 'Today’s last price' : `${d} ${d === 1 ? 'day' : 'days'} old`; };
   const sym = c => (money(1, c).replace(/[\d.,\s]/g, '') || c);
   function request() {
@@ -250,7 +255,7 @@
       if (good.length) l.append(group('Good price now', 'vs usual price'), ...good.map(row));
       if (rest.length) l.append(group('Watching', good.length ? '' : 'vs usual price'), ...rest.map(row));
       const newest = Math.max(0, ...all.filter(auto).map(i => i.triedAt));
-      return [top(), l, h('footer', null, h('span', { class: 'cap c2 grow' }, newest ? `Checked ${ago(newest)}` : 'Updates when you visit'), h('button', { class: 'lk', onclick: request }, 'Request a store'))];
+      return [top(), l, h('footer', null, h('span', { class: 'cap c2 grow' }, newest ? `Checked ${ago(newest)}${soon()}` : 'Updates when you visit'), h('button', { class: 'lk', onclick: request }, 'Request a store'))];
     },
     item() {
       const i = S.v2.items[S.open];
@@ -363,7 +368,8 @@
     const n = app.querySelector('.scroll'); if (n && same) n.scrollTop = y;
   }
   function show(v) { S.view = v; S.menu = false; draw(); }
-  async function refresh() { S.v2 = await ask('state'); draw(); }
+  async function refresh() { S.v2 = await ask('state'); await timer(); draw(); }
+  async function timer() { const a = await chrome.alarms.get('checkPrices'); S.next = a ? a.scheduledTime : 0; }
 
   async function readPage() {
     const t = S.tab, st = t && PHT.forUrl(t.url || '');
@@ -386,7 +392,7 @@
 
   (async () => {
     const [[tab], v2] = await Promise.all([chrome.tabs.query({ active: true, currentWindow: true }), ask('state')]);
-    S.tab = tab || null; S.v2 = v2;
+    S.tab = tab || null; S.v2 = v2; await timer();
     // Chrome closes the popup when people go to read the code. Pick up where they left off.
     if (v2.pending && Date.now() - v2.pending.at < 6e5) { S.mail = { next: v2.pending.next, address: v2.pending.address, code: '', error: '', from: 'page' }; S.view = 'code'; }
     draw(); readPage();
