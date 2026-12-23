@@ -154,7 +154,8 @@ const HANDLERS = {
   state: () => read(),
   track: ({ product, alert }) => change(s => {
     const old = s.items[product.url];
-    if (old) { old.tracked = true; old.alert = alert; old.reachedAt = null; PHT.applyReading(old, product); return old; }
+    // Prices in two currencies can't share one history, so a change of currency starts a new one.
+    if (old && old.currency === product.currency) { old.tracked = true; old.alert = alert; old.reachedAt = null; PHT.applyReading(old, product); return old; }
     return (s.items[product.url] = PHT.newItem(product, alert));
   }),
   untrack: ({ url }) => change(s => { if (s.items[url]) s.items[url].tracked = false; }),

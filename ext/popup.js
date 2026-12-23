@@ -252,7 +252,7 @@
   }
 
   function found(p) {
-    const before = S.v2.items[p.url], c = chooser(p.price, p.currency);
+    const past = S.v2.items[p.url], before = past && past.currency === p.currency ? past : null, c = chooser(p.price, p.currency);
     return [h('div', { class: 'body scroll' }, prod(p, 64), h('div', null, big(p.price, p.currency), h('div', { class: 'cap c2', style: 'margin-top:4px' }, before ? `You tracked this before. Your history since ${day(before.points[0].t)} is still here.` : 'No price history yet. We start recording when you track it, and need about two weeks to say if a price is good.')),
       h('div', null, h('div', { class: 'med', style: 'margin-bottom:8px' }, 'Tell me when'), c.box),
       h('button', { class: 'btn p', onclick: async e => { const a = c.get(); if (!a) return; e.currentTarget.disabled = true; await ask('track', { product: p, alert: a }); say('Now tracking'); await refresh(); poke(); } }, 'Track this price'),

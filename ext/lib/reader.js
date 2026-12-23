@@ -30,8 +30,11 @@
     return v > 0 && isFinite(v) ? v : null;
   }
 
+  const CODES = /(?:^|[^A-Za-z])(USD|NGN|GBP|EUR|CAD|AUD|INR|JPY|SEK|PLN|BRL|MXN|SGD|AED|SAR|KES|GHS|ZAR|EGP|TRY|CHF|CNY|HKD|NZD|NOK|DKK|MYR|THB|IDR|PHP|VND|TWD|KRW|ILS|UGX|XOF|XAF|MAD)(?![A-Za-z])/;
   function currencyIn(text) {
     const t = String(text || '');
+    const code = t.match(CODES); // "NGN75,499.00" and "NGN 75,499.00"
+    if (code) return code[1];
     const hit = SYMBOLS.find(([s]) => t.includes(s));
     return hit ? hit[1] : null;
   }
@@ -156,10 +159,9 @@
         if (raw) break;
       }
       if (!raw) raw = q(doc, ['#price_inside_buybox', '#priceblock_ourprice', '#priceblock_dealprice', '#kindle-price']);
-      const code = (raw.match(/\b[A-Z]{3}\b/) || [])[0];
-      const av = q(doc, ['#availability']).toLowerCase();
+            const av = q(doc, ['#availability']).toLowerCase();
       const img = doc.querySelector('#landingImage, #imgBlkFront, #ebooksImgBlkFront');
-      return { title, price: parseMoney(raw, store.currency), currency: code || currencyIn(raw) || store.currency,
+      return { title, price: parseMoney(raw, store.currency), currency: currencyIn(raw) || store.currency,
         inStock: av ? !/(unavailable|out of stock)/.test(av) : null, image: img ? imageOf(img.getAttribute('data-old-hires') || img.getAttribute('src'), 'https://www.amazon.com') : null, via: 'store' };
     },
     walmart(doc) {
