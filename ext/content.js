@@ -44,7 +44,35 @@
     if (m.type === 'refresh') { visit(); }
   });
 
-  function removeBadge() { if (host) host.remove(); host = null; }
+  let watcher = 0;
+  function removeBadge() { clearInterval(watcher); if (host) host.remove(); host = null; }
+
+  // Stores often keep a chat button or a cookie bar in this corner. Sit above whatever is there.
+  function findRoom() {
+    if (!host || document.hidden) return;
+    const r = host.getBoundingClientRect(), W = document.documentElement.clientWidth, H = innerHeight;
+    if (!r.width) return;
+    let bottom = 20;
+    for (let turn = 0; turn < 4; turn++) {
+      let top = null;
+      for (const fx of [0.02, 0.25, 0.5, 0.75, 0.98]) for (const fy of [0.05, 0.5, 0.95]) {
+        for (const e of document.elementsFromPoint(W - 20 - r.width + r.width * fx, H - bottom - r.height + r.height * fy)) {
+          if (e === host) continue;
+          let f = e; // only things pinned to the window count, not the page behind
+          while (f && f !== document.body && f !== document.documentElement && !/fixed|sticky/.test(getComputedStyle(f).position)) f = f.parentElement;
+          if (!f || f === document.body || f === document.documentElement) continue;
+          const b = e.getBoundingClientRect();
+          if (b.height < H * 0.45 && b.top > H * 0.3) top = top === null ? b.top : Math.min(top, b.top);
+        }
+      }
+      if (top === null) break;
+      const next = Math.round(H - top + 12);
+      if (next <= bottom) break;
+      bottom = next;
+    }
+    if (bottom + r.height > H * 0.7) bottom = 20; // no sensible place above: stay put
+    host.style.bottom = bottom + 'px';
+  }
 
   function showBadge(p, item) {
     const H = globalThis.PHT;
@@ -56,7 +84,7 @@
       else { title = s.verdict === 'high' ? 'Higher than usual' : 'Usual price'; dot = '#A3A3A3'; sub = s.cur > s.low ? `${H.money(s.cur - s.low, item.currency)} above its lowest` : `Hasn’t moved in ${s.days} days`; }
     }
     host = document.createElement('div');
-    host.style.cssText = 'all:initial;position:fixed;right:20px;bottom:20px;z-index:2147483000';
+    host.style.cssText = 'all:initial;position:fixed;right:20px;bottom:20px;z-index:2147483000;transition:bottom .2s ease-out';
     const root = host.attachShadow({ mode: 'closed' });
     root.innerHTML = `<style>
       :host{color-scheme:light dark}
@@ -80,6 +108,8 @@
     root.querySelector('.b').addEventListener('click', async e => { if (e.isTrusted && !(await send({ type: 'openPopup' }))) sEl.textContent = 'Click the icon in your toolbar'; });
     root.querySelector('.x').addEventListener('click', () => { hidden = true; removeBadge(); });
     document.documentElement.append(host);
+    findRoom();
+    watcher = setInterval(findRoom, 1500); // chat buttons usually arrive late
   }
 
   // Stores that change page without reloading.
