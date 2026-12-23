@@ -1,4 +1,4 @@
-importScripts('lib/stores.js', 'lib/reader.js', 'lib/history.js');
+importScripts('config.js', 'lib/stores.js', 'lib/reader.js', 'lib/history.js');
 const PHT = globalThis.PHT;
 const SLOT = { id: 'slot', matches: ['https://slot.ng/*', 'https://*.slot.ng/*'], js: ['lib/stores.js', 'lib/reader.js', 'lib/history.js', 'content.js'], runAt: 'document_idle' };
 
@@ -39,6 +39,7 @@ chrome.alarms.onAlarm.addListener(a => {
   if (a.name === 'checkPrices') startRound();
   if (a.name === 'continue') runRound();
   if (a.name === 'quietEnd') flushWaiting();
+  if (a.name === 'outbox') sendOutbox();
 });
 
 // ---------- Checking prices ----------
@@ -99,7 +100,11 @@ async function offscreen() {
 
 async function checkOne(url) {
   const r = await fetchProduct(url);
-  return change(async s => {
+  const item = await saveCheck(url, r);
+  await sendOutbox();
+  return item;
+}
+const saveCheck = (url, r) => change(async s => {
     const item = s.items[url];
     if (!item) return null;
     // The page may answer with another product (a redirect, or a store's "similar item"). Don't mix them up.
@@ -117,10 +122,10 @@ async function checkOne(url) {
     if (out.event && item.tracked) await tell(s, item, out);
     return item;
   });
-}
 
 // ---------- Notifications: one per change ----------
 async function tell(s, item, out) {
+  queueEmail(s, item, out);
   if (!s.settings.notify) return;
   if (out.event === 'stock' && !s.settings.stock) return;
   const m = x => PHT.money(x, item.currency);
@@ -149,14 +154,56 @@ chrome.notifications.onClicked.addListener(id => {
   chrome.notifications.clear(id);
 });
 
+// ---------- Email. The server only sends; prices are still checked here. ----------
+const API = (self.PHT_CONFIG || {}).emailApi;
+async function api(path, body, key) {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const res = await fetch(`${API}/v1/${path}`, { method: 'POST', signal: ctl.signal, credentials: 'omit', headers: Object.assign({ 'content-type': 'application/json' }, key && { authorization: `Bearer ${key}` }), body: JSON.stringify(body || {}) });
+    const data = await res.json().catch(() => ({}));
+    return res.ok ? data : { error: data.error || 'server', status: res.status };
+  } catch { return { error: 'offline' }; } finally { clearTimeout(timer); }
+}
+
+function queueEmail(s, item, out) {
+  if (!API || !s.email || !item.email || (out.event === 'stock' && !s.settings.stock)) return;
+  const sum = PHT.summary(item);
+  s.outbox = (s.outbox || []).filter(m => m.body.url !== item.url).concat({ until: Date.now() + 6 * 36e5, body: {
+    id: crypto.randomUUID(), kind: out.event === 'stock' ? 'stock' : 'drop', url: item.url, title: item.title, image: item.image, currency: item.currency, price: out.price, first: out.first,
+    target: out.event === 'target' ? PHT.targetOf(item) : undefined, usual: sum.ready ? sum.usual : undefined, blackFriday: sum.blackFriday ? sum.blackFriday.price : undefined, lowest: sum.cur === sum.low && sum.moved, days: sum.days } });
+}
+
+let sending = false;
+async function sendOutbox() {
+  if (sending) return;
+  sending = true;
+  try {
+    const { outbox = [], email } = await read();
+    let left = false;
+    for (const m of outbox) {
+      const r = !email ? {} : m.until < Date.now() ? {} : await api('alert', m.body, email.key);
+      const again = r.error && !['alert', 'key', 'size', 'json'].includes(r.error);
+      left = left || again;
+      await change(s => {
+        if (!again) s.outbox = (s.outbox || []).filter(x => x.body.id !== m.body.id);
+        const i = s.items[m.body.url];
+        if (r.muted && i) i.email = false; // they pressed "Stop emails for this item"
+        if (r.error === 'key' && s.email && s.email.key === email.key) dropEmail(s); // they pressed "Stop all emails"
+      });
+    }
+    if (left) await chrome.alarms.create('outbox', { delayInMinutes: 15 });
+  } finally { sending = false; }
+}
+function dropEmail(s) { s.email = null; s.outbox = []; for (const i of Object.values(s.items)) i.email = false; }
+
 // ---------- Messages from the popup and from store pages ----------
 const HANDLERS = {
   state: () => read(),
-  track: ({ product, alert }) => change(s => {
-    const old = s.items[product.url];
+  track: ({ product, alert, email }) => change(s => {
+    const old = s.items[product.url], mail = !!(email && s.email);
     // Prices in two currencies can't share one history, so a change of currency starts a new one.
-    if (old && old.currency === product.currency) { old.tracked = true; old.alert = alert; old.reachedAt = null; PHT.applyReading(old, product); return old; }
-    return (s.items[product.url] = PHT.newItem(product, alert));
+    if (old && old.currency === product.currency) { old.tracked = true; old.alert = alert; old.reachedAt = null; PHT.applyReading(old, product); old.email = mail; return old; }
+    return (s.items[product.url] = Object.assign(PHT.newItem(product, alert), { email: mail }));
   }),
   untrack: ({ url }) => change(s => { if (s.items[url]) s.items[url].tracked = false; }),
   retrack: ({ url }) => change(s => { if (s.items[url]) s.items[url].tracked = true; }),
@@ -167,7 +214,35 @@ const HANDLERS = {
   }),
   check: ({ url }) => checkOne(url),
   settings: async ({ patch }) => { const r = await change(s => Object.assign(s.settings, patch)); await schedule(); return r; },
-  wipe: async () => { await locked(async () => { await chrome.storage.local.clear(); await chrome.storage.sync.clear(); await chrome.storage.session.clear(); await chrome.storage.local.set({ v2: { settings: Object.assign({}, PHT.DEFAULTS), items: {}, waiting: [] } }); }); await schedule(); },
+  emailStart: async ({ address, next }) => {
+    const r = await api('start', { email: address });
+    if (!r.error) await change(s => { s.pending = { address, at: Date.now(), next: next || null }; });
+    return r;
+  },
+  emailVerify: async ({ code }) => {
+    const { pending, email: old } = await read();
+    if (!pending) return { error: 'expired' };
+    const r = await api('verify', { email: pending.address, code });
+    if (r.error) return r;
+    await change(s => { s.email = { address: pending.address, key: r.key }; s.pending = null; const i = s.items[pending.next]; if (i) i.email = true; });
+    if (old && old.address !== pending.address) api('forget', {}, old.key);
+    return { ok: true, next: pending.next };
+  },
+  emailCancel: () => change(s => { s.pending = null; }),
+  emailItem: async ({ url, on }) => {
+    const { email } = await read();
+    if (on && email) { const r = await api('unmute', { url }, email.key); if (r.error === 'key') { await change(dropEmail); return r; } if (r.error) return r; }
+    await change(s => { if (s.items[url]) s.items[url].email = !!on && !!s.email; if (!on) s.outbox = (s.outbox || []).filter(m => m.body.url !== url); });
+    return { ok: true };
+  },
+  emailOff: async () => {
+    const { email } = await read();
+    const r = email ? await api('forget', {}, email.key) : {};
+    if (r.error && r.error !== 'key') return r; // keep it here, so they can try again
+    await change(dropEmail);
+    return { ok: true };
+  },
+  wipe: async () => { const off = await HANDLERS.emailOff(); if (off.error) return off; await locked(async () => { await chrome.storage.local.clear(); await chrome.storage.sync.clear(); await chrome.storage.session.clear(); await chrome.storage.local.set({ v2: { settings: Object.assign({}, PHT.DEFAULTS), items: {}, waiting: [] } }); }); await schedule(); },
   // A store page opened. If we track this product, its price is saved and the badge says what we know.
   seen: ({ product }) => change(s => {
     const i = s.items[product.url];

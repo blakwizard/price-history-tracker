@@ -14,7 +14,7 @@
     back: '<path d="M4 12h16"/><path d="M9 17s-5-3.68-5-5 5-5 5-5"/>',
     refresh: '<path d="M20.5 5.5H19.4C17.6 3.4 15 2 12 2 6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10"/><path d="M21 2v3.5h-3.5" />',
     alert: '<path d="M5.32 9.683C8.42 4.227 9.97 1.5 12 1.5s3.58 2.727 6.68 8.183l.387.68c2.577 4.533 3.866 6.8 2.701 8.469C20.603 20.5 17.745 20.5 12.028 20.5h-.056c-5.717 0-8.575 0-9.74-1.668-1.165-1.67.124-3.936 2.7-8.47l.388-.679Z" transform="translate(0 1)"/><path d="M12 9v4M12 16.5h.01"/>',
-    tick: '<path d="M5 14l3.5 3.5L19 6.5"/>', tag: '<path d="M4 7h6v5.5h5.5V18H20"/>'
+    mail: '<path d="M2 6l6.913 3.917c2.549 1.444 3.625 1.444 6.174 0L22 6"/><path d="M2.016 13.476c.065 3.065.098 4.598 1.229 5.733 1.131 1.136 2.705 1.175 5.854 1.254 1.94.05 3.862.05 5.802 0 3.149-.079 4.723-.118 5.854-1.254 1.131-1.135 1.164-2.668 1.23-5.733.02-.986.02-1.966 0-2.952-.066-3.065-.099-4.598-1.23-5.733-1.131-1.136-2.705-1.175-5.854-1.254a115 115 0 0 0-5.802 0c-3.149.079-4.723.118-5.854 1.254-1.131 1.135-1.164 2.668-1.23 5.733-.02.986-.02 1.966 0 2.952Z"/>', tick: '<path d="M5 14l3.5 3.5L19 6.5"/>', tag: '<path d="M4 7h6v5.5h5.5V18H20"/>'
   };
   const NS = 'http://www.w3.org/2000/svg';
   function icon(k, size = 16, w = 1.5) {
@@ -43,6 +43,9 @@
   const items = () => Object.values(S.v2.items).filter(i => i.tracked);
   const lastPrice = i => i.points[i.points.length - 1].price;
   const day = t => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  const mailOn = i => !!CFG.emailApi && auto(i); // visit-only items can't be emailed: nobody is checking them
+  const mask = a => { const [n, d] = a.split('@'); return `${n.slice(0, 2)}•••••@${d}`; };
+  const visitLine = name => `${name} only shows its price when the page is open, so we update it when you visit.`;
   const auto = i => !!(PHT.forUrl(i.url) || {}).auto;
   const stuck = i => i.fails >= 2;
   const domain = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
@@ -142,8 +145,20 @@
   function alertRow(i) {
     const t = targetOf(i), cur = lastPrice(i), m = v => money(v, i.currency);
     const under = i.reachedAt ? `Reached ${day(i.reachedAt)}${i.toldAt ? ', and we told you' : ''}` : cur > t ? `${m(Math.round((cur - t) * 100) / 100)} to go` : 'Already there';
-    return h('div', { class: 'card' }, h('div', { class: 'row' }, icon('bell', 20), h('div', { class: 'grow' }, h('div', { class: 'med' }, `Alert at ${m(t)} or less`), h('div', { class: 'cap c2' }, under)), h('button', { class: 'sm', onclick: () => { S.open = i.url; S.back = S.view; show('alert'); } }, 'Edit')));
+    return h('div', { class: 'card' }, h('div', { class: 'row' }, icon('bell', 20), h('div', { class: 'grow' }, h('div', { class: 'med' }, `Alert at ${m(t)} or less`), h('div', { class: 'cap c2' }, under)), h('button', { class: 'sm', onclick: () => { S.open = i.url; S.back = S.view; show('alert'); } }, 'Edit')),
+      mailOn(i) && h('label', { class: 'row', style: 'cursor:pointer' }, icon('mail', 20), h('div', { class: 'grow' }, h('div', { class: 'med' }, 'Email alerts'), h('div', { class: 'cap c2 one' }, i.email && S.v2.email ? `To ${mask(S.v2.email.address)}` : 'Also reach me by email')),
+        h('input', { type: 'checkbox', role: 'switch', class: 'sw', checked: !!i.email, onchange: async e => {
+          const on = e.target.checked;
+          if (on && !S.v2.email) return askEmail(i.url);
+          const r = await ask('emailItem', { url: i.url, on }); await refresh();
+          if (r.error === 'key') return askEmail(i.url);
+          say(r.error ? 'Couldn’t change that. Check your connection' : on ? 'Email alerts on' : 'Email alerts off');
+        } })));
   }
+  const clear = m => { m.error = ''; const a = app.querySelector('[role=alert]'); if (a) a.remove(); };
+  function askEmail(next) { S.mail = { next: next || null, address: '', error: '', from: S.view === 'email' ? S.mail.from : S.view }; show('email'); }
+  const WHY = { email: 'That doesn’t look like an email address.', slow: 'Too many tries. Wait an hour, then try again.', full: 'We’ve sent all the emails we can today. Try again tomorrow.', code: 'That code isn’t right. Check the latest email.', expired: 'That code has expired. Send a new one.', offline: 'We couldn’t connect. Check your internet and try again.' };
+  const why = r => WHY[r.error] || 'Something went wrong on our side. Try again in a minute.';
 
   function checkFoot(i) {
     const can = auto(i);
@@ -167,13 +182,14 @@
       b.append(h('div', null, h('div', { class: 'days', 'aria-hidden': 'true' }, Array.from({ length: WAIT_DAYS }, (_, k) => h('i', { class: k < n ? 'on' : '' }))), h('div', { class: 'between cap c2' }, h('span', null, `Day ${n} of ${WAIT_DAYS}`), h('span', null, `First verdict around ${day(s.start + WAIT_DAYS * DAY)}`))));
     } else b.append(chart(i, s));
     b.append(alertRow(i));
+    if (!auto(i)) b.append(h('div', { class: 'cap c2 info' }, visitLine(i.storeName)));
     if (withOpen) b.append(h('button', { class: 'btn p', onclick: () => go(i.url) }, `Open on ${i.storeName}`, icon('ext')));
     return [h('div', { class: 'scroll' }, b), checkFoot(i)];
   }
 
   // The two alert choices, used when tracking and when editing.
   function chooser(price, currency, start) {
-    const box = h('div', { class: 'opts', role: 'radiogroup', 'aria-label': 'Tell me when' });
+    const box = h('div', { class: 'opts', role: 'radiogroup', 'aria-label': 'Tell me when' }), out = { box, ontype: null };
     const st = Object.assign({ type: 'percent', text: '' }, start), pct = S.v2.settings.pct, r2 = v => Math.round(v * 100) / 100;
     const whole = !['USD', 'GBP', 'EUR', 'CAD', 'AUD', 'SGD'].includes(currency), nice = v => (whole ? Math.round(v) : r2(v));
     const val = () => PHT.parseMoney(st.text, currency), typed = v => (whole || Number.isInteger(v) ? String(v) : v.toFixed(2));
@@ -185,14 +201,40 @@
       const pk = on && h('div', { class: 'picks' }, [5, 10, 20].map(n => h('button', { class: 'pick', 'data-n': n, onclick: () => { st.text = typed(nice(price * (1 - n / 100))); input.value = st.text; box.querySelector('.opt.on .r').textContent = hint(); picks(); } }, `${n}% less`)));
       const picks = () => { for (const b of pk.children) b.classList.toggle('on', val() === nice(price * (1 - b.dataset.n / 100))); };
       box.replaceChildren(radio('percent', `It drops ${st.pct || pct}%`, `${money(r2(base * (1 - (st.pct || pct) / 100)), currency)} or less`), radio('price', 'It hits my price', on ? hint() : 'Set a price', on && h('div', { class: 'more' }, h('div', { class: 'field' }, h('span', { class: 'c2' }, sym(currency)), input), pk)));
+      if (out.ontype) out.ontype(st.type);
       if (on) { picks(); if (focus) { input.focus(); input.select(); } }
     }
     redraw();
-    return { box, get: () => { if (st.type === 'percent') return { type: 'percent', pct: st.pct || pct, base: st.base || price }; const v = val(); if (v && v < price * 10) return { type: 'price', price: r2(v) }; box.querySelector('.field input').focus(); say('Type a price first'); return null; } };
+    return Object.assign(out, { get: () => { if (st.type === 'percent') return { type: 'percent', pct: st.pct || pct, base: st.base || price }; const v = val(); if (v && v < price * 10) return { type: 'price', price: r2(v) }; box.querySelector('.field input').focus(); say('Type a price first'); return null; } });
   }
 
   // ---------- Screens ----------
   const V = {
+    email() {
+      const m = S.mail, input = h('input', { type: 'email', autocomplete: 'email', 'aria-label': 'Email', value: m.address, 'aria-invalid': m.error ? 'true' : null, oninput: e => { m.address = e.target.value; clear(m); } });
+      const go2 = async () => { m.address = input.value.trim(); if (!input.checkValidity() || !m.address) { m.error = WHY.email; return draw(); } m.busy = true; draw(); const r = await ask('emailStart', { address: m.address, next: m.next }); m.busy = false; if (r.error) { m.error = why(r); return draw(); } m.error = ''; m.code = ''; S.v2 = await ask('state'); show('code'); };
+      queueMicrotask(() => { const f = app.querySelector('input[type=email]'); if (f && !m.busy) f.focus(); });
+      return [sub('Email alerts', () => show(m.from)), h('form', { class: 'body g20 scroll', novalidate: true, onsubmit: e => { e.preventDefault(); if (!m.busy) go2(); } }, h('div', null, h('h1', null, 'Where should we email you?'), h('div', { class: 'c2', style: 'margin-top:4px' }, 'We’ll send one email when a price you track hits your alert. No newsletters.')),
+        h('div', null, h('div', { class: 'med', style: 'margin-bottom:8px' }, 'Email'), h('div', { class: 'field' }, input), m.error && h('div', { class: 'cap danger', role: 'alert', style: 'margin-top:6px' }, m.error)),
+        h('button', { class: 'btn p', disabled: !!m.busy }, m.busy ? 'Sending' : 'Send me a code'),
+        h('div', { class: 'info' }, h('div', { class: 'med', style: 'margin-bottom:4px' }, 'What leaves your browser'), h('div', { class: 'cap c2' }, 'Your email, and the items you turn email on for. Everything else stays on this computer. You can delete it any time in Settings.')),
+        h('div', { class: 'cap c2' }, 'Prices are checked while Chrome is open on your computer.'))];
+    },
+    code() {
+      const m = S.mail, pend = S.v2.pending;
+      if (!pend) { S.view = 'email'; return V.email(); }
+      const left = Math.max(0, Math.ceil((pend.at + 6e4 - Date.now()) / 1000));
+      const boxes = h('div', { class: 'code', 'aria-hidden': 'true' }, Array.from({ length: 6 }, (_, k) => h('span', { class: k === Math.min((m.code || '').length, 5) ? 'on' : '' }, (m.code || '')[k] || '')));
+      const submit = async () => { if ((m.code || '').length < 6 || m.busy) return; m.busy = true; draw(); const r = await ask('emailVerify', { code: m.code }); m.busy = false; if (r.error) { m.error = why(r); m.code = ''; return draw(); } S.mail = null; S.v2 = await ask('state'); say('Email alerts are on'); if (r.next && S.v2.items[r.next]) { S.open = r.next; show(S.page.product && S.page.product.url === r.next ? 'page' : 'item'); } else show('settings'); };
+      const input = h('input', { inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '6', 'aria-label': '6-digit code', value: m.code || '', oninput: e => { m.code = e.target.value = e.target.value.replace(/\D/g, '').slice(0, 6); clear(m); [...boxes.children].forEach((b, k) => { b.textContent = m.code[k] || ''; b.className = k === Math.min(m.code.length, 5) ? 'on' : ''; }); if (m.code.length === 6) submit(); } });
+      queueMicrotask(() => { const f = app.querySelector('.codebox input'); if (f && !m.busy) f.focus(); });
+      const resend = h('button', { type: 'button', class: 'lk', disabled: left > 0, onclick: async () => { const r = await ask('emailStart', { address: pend.address, next: pend.next }); m.error = r.error ? why(r) : ''; S.v2 = await ask('state'); draw(); } }, left ? `Send a new code in 0:${String(left).padStart(2, '0')}` : 'Send a new code');
+      if (left) { const t = setInterval(() => { const n = Math.ceil((pend.at + 6e4 - Date.now()) / 1000); resend.disabled = n > 0; resend.textContent = n > 0 ? `Send a new code in 0:${String(n).padStart(2, '0')}` : 'Send a new code'; if (n <= 0 || !document.contains(resend)) clearInterval(t); }, 1000); }
+      const change = () => { ask('emailCancel'); S.v2.pending = null; m.address = pend.address; m.next = pend.next; m.error = ''; show('email'); };
+      return [sub('Email alerts', change), h('form', { class: 'body g20', onsubmit: e => { e.preventDefault(); submit(); } }, h('div', null, h('h1', null, 'Enter the 6-digit code'), h('div', { class: 'c2', style: 'margin-top:4px;overflow-wrap:anywhere' }, `We sent it to ${pend.address}. It works for 10 minutes.`)),
+        h('div', null, h('div', { class: 'codebox' }, boxes, input), m.error && h('div', { class: 'cap danger', role: 'alert', style: 'margin-top:6px' }, m.error)), h('button', { class: 'btn p', disabled: !!m.busy }, m.busy ? 'Checking' : 'Turn on email alerts'),
+        h('div', { class: 'between' }, resend, h('button', { type: 'button', class: 'lk', onclick: change }, 'Change email')))];
+    },
     page() {
       const p = S.page, url = S.tab && S.tab.url, item = p.product ? S.v2.items[p.product.url] : url ? S.v2.items[PHT.canonical(url)] : null;
       if (p.reason === 'loading') return [top(), h('div', { class: 'load' }, h('span', { class: 'spin' }, icon('refresh', 20)))];
@@ -228,10 +270,12 @@
       const n = Object.keys(S.v2.items).length, any = items().length;
       return [sub('Settings', () => { S.wipe = false; show(S.back === 'settings' ? 'page' : S.back); }), h('div', { class: 'list scroll' },
         group('Alerts'), row('Tell me when a price drops', pick('pct', [5, 10, 15, 20, 30].map(x => [x, `${x}%`]), s.pct)), row('Chrome notifications', sw('notify', s.notify)), row('Back in stock', sw('stock', s.stock)), row('Quiet hours, 10 pm to 8 am'.replace('10 pm', clock(s.quietFrom)).replace('8 am', clock(s.quietTo)), sw('quiet', s.quiet)),
+        CFG.emailApi && group('Email'), CFG.emailApi && (S.v2.email ? h('div', { class: 'set' }, h('span', { class: 'grow one' }, mask(S.v2.email.address)), h('button', { class: 'lk', onclick: () => askEmail() }, 'Change'), h('button', { class: 'lk danger', onclick: async e => { e.currentTarget.disabled = true; const r = await ask('emailOff'); S.wipeError = r.error ? why(r) : ''; await refresh(); say(r.error ? S.wipeError : 'Your email was deleted'); } }, 'Remove')) : h('button', { class: 'set', onclick: () => askEmail() }, h('span', { class: 'grow' }, 'Email alerts'), h('span', { class: 'c2' }, 'Add email'))),
+        S.wipeError && h('div', { class: 'cap danger', role: 'alert', style: 'padding:0 16px 8px' }, S.wipeError),
         group('Checking'), row('Check prices', pick('every', [[60, 'Every hour'], [180, 'Every 3 hours'], [360, 'Every 6 hours'], [720, 'Every 12 hours'], [1440, 'Once a day']], s.every)), row('Badge on product pages', sw('badge', s.badge !== false)),
         h('button', { class: 'set', onclick: () => show('stores') }, h('span', { class: 'grow' }, 'Stores'), h('span', { class: 'c2' }, `${PHT.STORES.filter(x => x.listed).length} stores`)),
         group('Your data'), h('button', { class: 'set', disabled: !any, onclick: () => exportCsv(items()) }, h('span', { class: 'grow' }, 'Export price history'), h('span', { class: 'c2' }, 'CSV')),
-        S.wipe ? h('div', { class: 'set' }, h('span', { class: 'grow cap' }, `Delete ${n} ${n === 1 ? 'item' : 'items'} and all history?`), h('button', { class: 'sm', onclick: () => { S.wipe = false; draw(); } }, 'Keep'), h('button', { class: 'sm danger', onclick: async () => { await ask('wipe'); S.wipe = false; await refresh(); say('Everything was deleted'); } }, 'Delete'))
+        S.wipe ? h('div', { class: 'set' }, h('span', { class: 'grow cap' }, `Delete ${n} ${n === 1 ? 'item' : 'items'} and all history?`), h('button', { class: 'sm', onclick: () => { S.wipe = false; draw(); } }, 'Keep'), h('button', { class: 'sm danger', onclick: async () => { const r = await ask('wipe'); S.wipe = false; S.wipeError = r && r.error ? why(r) + ' Nothing was deleted.' : ''; await refresh(); say(S.wipeError || 'Everything was deleted'); } }, 'Delete'))
           : h('button', { class: 'set danger', onclick: () => { S.wipe = true; draw(); } }, 'Delete everything')),
       h('footer', null, h('span', { class: 'cap c2 grow' }, `Version ${chrome.runtime.getManifest().version}`), h('button', { class: 'lk', onclick: () => go(CFG.privacyUrl) }, 'Privacy'), h('button', { class: 'lk', onclick: () => go('mailto:' + CFG.supportEmail) }, 'Help'))];
     },
@@ -252,11 +296,17 @@
   }
 
   function found(p) {
-    const past = S.v2.items[p.url], before = past && past.currency === p.currency ? past : null, c = chooser(p.price, p.currency);
+    const past = S.v2.items[p.url], before = past && past.currency === p.currency ? past : null, can = !!(PHT.forUrl(p.url) || {}).auto, mail = CFG.emailApi && can && h('input', { type: 'checkbox', role: 'switch', class: 'sw', checked: !!(S.v2.email && before && before.email) }), c = chooser(p.price, p.currency);
+    // With the price field open there's no room for the email row, so it moves to after tracking.
+    const mailRow = mail && h('label', { class: 'row info mailrow' }, icon('mail', 20), h('div', { class: 'grow' }, h('div', { class: 'med' }, 'Email me too'), h('div', { class: 'cap c2 one' }, S.v2.email ? `To ${mask(S.v2.email.address)}` : 'For when you’re away from your laptop')), mail);
+    const under = h('div', { class: 'cap c2 center' });
+    c.ontype = t => { const own = t === 'price'; if (mailRow) mailRow.style.display = own ? 'none' : ''; under.textContent = !can ? visitLine(p.storeName) : own && mailRow ? 'You can add email alerts after' : `Checked ${every()} while Chrome is open`; };
+    c.ontype('percent');
     return [h('div', { class: 'body scroll' }, prod(p, 64), h('div', null, big(p.price, p.currency), h('div', { class: 'cap c2', style: 'margin-top:4px' }, before ? `You tracked this before. Your history since ${day(before.points[0].t)} is still here.` : 'No price history yet. We start recording when you track it, and need about two weeks to say if a price is good.')),
-      h('div', null, h('div', { class: 'med', style: 'margin-bottom:8px' }, 'Tell me when'), c.box),
-      h('button', { class: 'btn p', onclick: async e => { const a = c.get(); if (!a) return; e.currentTarget.disabled = true; await ask('track', { product: p, alert: a }); say('Now tracking'); await refresh(); poke(); } }, 'Track this price'),
-      h('div', { class: 'cap c2 center' }, (PHT.forUrl(p.url) || {}).auto ? `Checked ${every()} while Chrome is open` : `${p.storeName} prices update when you visit the page`))];
+      h('div', null, h('div', { class: 'med', style: 'margin-bottom:8px' }, can ? 'Tell me when' : 'What price are you waiting for?'), c.box),
+      mailRow,
+      h('button', { class: 'btn p', onclick: async e => { const a = c.get(); if (!a) return; e.currentTarget.disabled = true; if (S.undo) { clearTimeout(S.undo.timer); S.undo = null; } const want = !!(mail && mail.checked && a.type === 'percent'), has = !!S.v2.email; await ask('track', { product: p, alert: a, email: want }); say('Now tracking'); await refresh(); poke(); if (want && !has) askEmail(p.url); } }, 'Track this price'),
+      under)];
   }
   const every = () => ({ 60: 'every hour', 1440: 'once a day' }[S.v2.settings.every] || `every ${Math.round(S.v2.settings.every / 60)} hours`);
 
@@ -326,17 +376,19 @@
       try { await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ['lib/stores.js', 'lib/reader.js', 'lib/history.js', 'content.js'] }); r = await get(); } catch { /* not allowed here */ }
     }
     S.page = r || { reason: PHT.isProductUrl(t.url) ? 'price' : 'page' };
-    if (S.page.product) { const i = S.v2.items[S.page.product.url]; if (i && i.tracked) return refresh(); }
-    draw();
+    if (S.page.product) { const i = S.v2.items[S.page.product.url]; if (i && i.tracked) S.v2 = await ask('state'); }
+    if (S.view === 'page') draw();
   }
 
   document.addEventListener('click', e => { if (S.menu && !e.target.closest('.menuwrap')) { S.menu = false; draw(); } });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.menu) { e.preventDefault(); S.menu = false; draw(); const b = app.querySelector('[aria-label=More]'); if (b) b.focus(); } });
-  chrome.storage.onChanged.addListener((c, area) => { if (area === 'local' && c.v2 && S.v2 && c.v2.newValue && !['alert', 'settings'].includes(S.view) && !(S.view === 'page' && app.querySelector('.opts input'))) { S.v2 = c.v2.newValue; draw(); } });
+  chrome.storage.onChanged.addListener((c, area) => { if (area === 'local' && c.v2 && S.v2 && c.v2.newValue && !['alert', 'settings', 'email', 'code'].includes(S.view) && !(S.view === 'page' && app.querySelector('.opts input'))) { S.v2 = c.v2.newValue; draw(); } });
 
   (async () => {
     const [[tab], v2] = await Promise.all([chrome.tabs.query({ active: true, currentWindow: true }), ask('state')]);
     S.tab = tab || null; S.v2 = v2;
+    // Chrome closes the popup when people go to read the code. Pick up where they left off.
+    if (v2.pending && Date.now() - v2.pending.at < 6e5) { S.mail = { next: v2.pending.next, address: v2.pending.address, code: '', error: '', from: 'page' }; S.view = 'code'; }
     draw(); readPage();
   })();
 })();

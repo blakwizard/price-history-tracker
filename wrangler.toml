@@ -1,0 +1,15 @@
+name = "price-tracker-alerts"
+main = "server/src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+routes = [{ pattern = "alerts.ibraheemolasupo.com", custom_domain = true }]
+
+[triggers]
+crons = ["17 3 * * *"]
+
+[vars]
+MAIL_FROM = "Price History Tracker <alerts@mail.ibraheemolasupo.com>"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "price-tracker-alerts"
